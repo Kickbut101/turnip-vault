@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.GpuProfile
 import com.example.data.model.OrganizationMode
@@ -358,7 +359,7 @@ fun SettingsScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Turnip Vault · v1.0",
+                            text = "Turnip Vault · v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )

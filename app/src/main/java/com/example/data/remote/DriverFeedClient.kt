@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import com.example.BuildConfig
 import com.example.data.local.DriverSourceEntity
 import com.example.data.local.RemoteReleaseEntity
 import com.example.data.model.SourceType
@@ -31,7 +32,7 @@ class DriverFeedClient {
         .followSslRedirects(true)
         .build()
 
-    private val userAgent = "TurnipVault/1.0 (Android; Handheld Driver Manager)"
+    private val userAgent = "TurnipVault/${BuildConfig.VERSION_NAME} (Android; Handheld Driver Manager)"
 
     suspend fun fetchSource(source: DriverSourceEntity): Result<FetchResult> =
         withContext(Dispatchers.IO) {

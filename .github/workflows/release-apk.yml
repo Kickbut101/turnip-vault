@@ -5,6 +5,16 @@ on:
     branches: [ main, master ]
     tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump for manual release'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write
@@ -16,6 +26,96 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Calculate release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump || 'patch' }}
+        run: |
+          set -euo pipefail
+
+          # Read base version from version.properties (defaults to 0.0.1)
+          BASE_VERSION="0.0.1"
+          if [ -f version.properties ]; then
+            BASE_LINE="$(grep -E '^VERSION_NAME=' version.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')"
+            if [ -n "$BASE_LINE" ]; then
+              BASE_VERSION="$BASE_LINE"
+            fi
+          fi
+
+          semver_to_code() {
+            local v="$1"
+            IFS='.' read -r maj min pat <<< "$v"
+            echo $(( 10#${maj:-0} * 10000 + 10#${min:-0} * 100 + 10#${pat:-0} ))
+          }
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            # Explicit tag push (e.g. v0.1.0)
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+            if [[ "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              VERSION_CODE="$(semver_to_code "$VERSION_NAME")"
+            else
+              VERSION_CODE="${GITHUB_RUN_NUMBER}"
+            fi
+          else
+            # Find highest existing semver release tag (vMAJOR.MINOR.PATCH)
+            LATEST_TAG="$(gh release list --limit 100 --json tagName --jq '.[].tagName' 2>/dev/null \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V \
+              | tail -n1 || true)"
+
+            if [ -z "$LATEST_TAG" ]; then
+              VERSION_NAME="$BASE_VERSION"
+              VERSION_CODE="$(semver_to_code "$VERSION_NAME")"
+            else
+              LATEST_VER="${LATEST_TAG#v}"
+              LATEST_CODE="$(semver_to_code "$LATEST_VER")"
+              BASE_CODE="$(semver_to_code "$BASE_VERSION")"
+
+              if [ "$BASE_CODE" -gt "$LATEST_CODE" ]; then
+                # version.properties was manually bumped higher
+                VERSION_NAME="$BASE_VERSION"
+                VERSION_CODE="$BASE_CODE"
+              else
+                IFS='.' read -r MAJ MIN PAT <<< "$LATEST_VER"
+                case "$BUMP" in
+                  major)
+                    MAJ=$((10#$MAJ + 1))
+                    MIN=0
+                    PAT=0
+                    ;;
+                  minor)
+                    MIN=$((10#$MIN + 1))
+                    PAT=0
+                    ;;
+                  *)
+                    PAT=$((10#$PAT + 1))
+                    ;;
+                esac
+                VERSION_NAME="${MAJ}.${MIN}.${PAT}"
+                VERSION_CODE="$(semver_to_code "$VERSION_NAME")"
+              fi
+            fi
+          fi
+
+          # Guarantee versionCode is always >= 1
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+
+          TAG="v${VERSION_NAME}"
+          TITLE="Turnip Vault ${TAG}"
+          OUT_APK="TurnipVault-${TAG}.apk"
+
+          echo "Resolved release version: ${VERSION_NAME} (versionCode=${VERSION_CODE}) -> ${OUT_APK}"
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          echo "file=$OUT_APK" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -64,41 +164,35 @@ jobs:
         run: chmod +x ./gradlew || true
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: |
+          ./gradlew :app:assembleDebug --no-daemon \
+            -PappVersionName="${{ steps.version.outputs.name }}" \
+            -PappVersionCode="${{ steps.version.outputs.code }}"
 
       - name: Prepare APK asset
-        id: apk
         run: |
           SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+          OUT_APK="${{ steps.version.outputs.file }}"
           if [ ! -f "$SRC_APK" ]; then
             echo "APK not found at $SRC_APK" >&2
             exit 1
           fi
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            TITLE="Turnip Vault ${TAG}"
-            OUT_APK="TurnipVault-${TAG}.apk"
-          else
-            SHORT_SHA="${GITHUB_SHA::7}"
-            TAG="latest"
-            TITLE="Turnip Vault (Latest Build)"
-            OUT_APK="TurnipVault-latest.apk"
-          fi
           cp "$SRC_APK" "$OUT_APK"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
-          echo "file=$OUT_APK" >> "$GITHUB_OUTPUT"
 
       - name: Publish to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ steps.apk.outputs.tag }}"
-          TITLE="${{ steps.apk.outputs.title }}"
-          FILE="${{ steps.apk.outputs.file }}"
+          TAG="${{ steps.version.outputs.tag }}"
+          TITLE="${{ steps.version.outputs.title }}"
+          FILE="${{ steps.version.outputs.file }}"
+          NAME="${{ steps.version.outputs.name }}"
+          CODE="${{ steps.version.outputs.code }}"
+          NOTES="Automated APK build **v${NAME}** (versionCode \`${CODE}\`) from commit \`${GITHUB_SHA::7}\`."
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$FILE" --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "Automated APK build from commit ${GITHUB_SHA::7}."
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
           else
-            gh release create "$TAG" "$FILE" --title "$TITLE" --notes "Automated APK build from commit ${GITHUB_SHA::7}."
+            gh release create "$TAG" "$FILE" --title "$TITLE" --notes "$NOTES" --latest
           fi
