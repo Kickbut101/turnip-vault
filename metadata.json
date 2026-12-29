@@ -1,0 +1,6 @@
+{
+  "name": "Turnip Vault",
+  "description": "Lightweight local manager and updater for Mesa Turnip Adreno Vulkan drivers on portable emulation handhelds like the Ayn Thor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
